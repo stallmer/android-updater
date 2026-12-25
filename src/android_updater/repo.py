@@ -86,18 +86,32 @@ def best_release(index: dict, package: str, sdk: int, abis: list[str]) -> Releas
     return best
 
 
-def download(rel: Release):
-    """Download the APK (cached) and verify its SHA-256."""
+def download(rel: Release, progress=None):
+    """Download the APK (cached) and verify its SHA-256.
+
+    `progress(done, total)` is called after each chunk; `total` is None if the server sends no length.
+    A failed or interrupted download leaves no `.part` file behind.
+    """
     APK_DIR.mkdir(parents=True, exist_ok=True)
     path = APK_DIR / rel.filename
     if path.exists() and (rel.sha256 is None or _sha256_file(path) == rel.sha256):
         return path
     tmp = path.with_suffix(".part")
-    with _open(rel.url) as r, tmp.open("wb") as f:
-        while chunk := r.read(1 << 20):
-            f.write(chunk)
-    if rel.sha256 and _sha256_file(tmp) != rel.sha256:
-        tmp.unlink()
-        raise RuntimeError(f"hash mismatch for {rel.filename}")
+    try:
+        with _open(rel.url) as r, tmp.open("wb") as f:
+            total = int(r.headers.get("Content-Length") or 0) or None
+            done = 0
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, total)
+        if total and done < total:  # urllib returns a short read, not an error, when the server hangs up
+            raise RuntimeError(f"download cut off at {done}/{total} bytes")
+        if rel.sha256 and _sha256_file(tmp) != rel.sha256:
+            raise RuntimeError(f"hash mismatch for {rel.filename}")
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     tmp.rename(path)
     return path
