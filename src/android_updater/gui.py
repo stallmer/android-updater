@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import font as tkfont, messagebox, simpledialog, ttk
 
 from . import repo, updater, watchlist
-from .cli import _plan
+from .cli import _installed_after, _plan
 from .paths import GUI_FILE
 from .state import State
 
@@ -198,8 +198,15 @@ class App(tk.Tk):
         if total > self.winfo_width():
             self.geometry(f"{total}x{self.winfo_height()}")
 
-    def say(self, msg: str):
+    def say(self, msg: str, transient: bool = False):
+        """Append a log line. A transient line (e.g. download progress) is replaced by the next one."""
         self.log.configure(state="normal")
+        if "transient" in self.log.mark_names():
+            self.log.delete("transient", "end-1c")
+            self.log.mark_unset("transient")
+        if transient:
+            self.log.mark_set("transient", "end-1c")
+            self.log.mark_gravity("transient", "left")
         self.log.insert("end", msg + "\n")
         self.log.see("end")
         self.log.configure(state="disabled")
@@ -296,22 +303,24 @@ class App(tk.Tk):
         self.run(_plan, done)
 
     def update_phone(self):
-        def work():
+        def work(emit):
             serial, cands, state = _plan()
-            results = updater.apply(serial, cands)
-            updater.record(state, cands, results)
+            emit((f"{len(cands)} app(s) to install/update", False))
+            results = updater.apply(serial, cands, lambda msg, transient: emit((msg, transient)))
+            updater.record(state, cands, results, _installed_after(serial))
             return results
 
-        def done(results):
-            for pkg, err in results.items():
-                self.say(f"{'ok  ' if err is None else 'FAIL'} {pkg}" + (f": {err}" if err else ""))
+        def done(results):  # per-app ok/FAIL lines were already logged as they happened
             if not results:
                 self.say("everything is up to date")
+            else:
+                failed = sum(err is not None for err in results.values())
+                self.say(f"done: {len(results) - failed} ok, {failed} failed")
             self.checked = True
             self.pending = {p for p, err in results.items() if err}
             self.refresh()
         self.say("downloading and installing…")
-        self.run(work, done)
+        self.run(work, done, partial=lambda m: self.say(*m))
 
     def add_app(self):
         package = simpledialog.askstring("Add app", "F-Droid package ID:", parent=self)

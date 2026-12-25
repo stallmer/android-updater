@@ -71,6 +71,14 @@ def _plan():
     return serial, cands, state
 
 
+def _installed_after(serial: str) -> dict[str, int] | None:
+    """The phone's versions after installing, or None if adb can't tell us right now."""
+    try:
+        return adb.installed_versions(serial)
+    except adb.AdbError:
+        return None
+
+
 def _show(cands):
     for c in cands:
         r = c.release
@@ -98,13 +106,20 @@ def cmd_update(args):
     _show(cands)
     if args.dry_run:
         return
-    failed = 0
-    results = updater.apply(serial, cands)
-    updater.record(state, cands, results)
-    for pkg, err in results.items():
-        print(f"  {'ok  ' if err is None else 'FAIL'} {pkg}" + (f": {err}" if err else ""))
-        failed += err is not None
-    sys.exit(1 if failed else 0)
+    tty = sys.stdout.isatty()
+    last = [False]  # the previous line was transient and is still on screen
+
+    def report(msg, transient):
+        if not tty and transient:
+            if msg.endswith("…"):  # keep stage changes, drop per-chunk byte counts
+                print(f"  {msg}", flush=True)
+            return
+        print(("\r\033[K" if last[0] else "") + f"  {msg}", end="" if transient else "\n", flush=True)
+        last[0] = transient
+
+    results = updater.apply(serial, cands, report)
+    updater.record(state, cands, results, _installed_after(serial))
+    sys.exit(1 if any(results.values()) else 0)
 
 
 def cmd_digest(args):

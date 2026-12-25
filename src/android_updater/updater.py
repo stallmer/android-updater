@@ -36,23 +36,49 @@ def find_updates(index: dict, cfg: Config, installed: dict[str, int], tags: dict
                 else r.version_code > installed[r.package])]
 
 
-def apply(serial: str, cands: list[Candidate]) -> dict[str, str | None]:
-    """Install each candidate; map package -> None on success or an error message."""
+def _mb(n: int) -> str:
+    return f"{n / 1e6:.0f}" if n >= 10e6 else f"{n / 1e6:.1f}"
+
+
+def apply(serial: str, cands: list[Candidate], report=None) -> dict[str, str | None]:
+    """Install each candidate; map package -> None on success or an error message.
+
+    `report(msg, transient)` receives progress lines as they happen. A transient line (download
+    progress) is superseded by the next line, so a UI can overwrite it in place.
+    """
+    say = report or (lambda msg, transient=False: None)
     results = {}
-    for c in cands:
+    for n, c in enumerate(cands, 1):
+        pkg = c.release.package
+        prefix = f"[{n}/{len(cands)}] {pkg}"
+
+        def progress(done, total):
+            of = f"/{_mb(total)}" if total else ""
+            pct = f" ({done * 100 // total}%)" if total else ""
+            say(f"{prefix}: downloading {_mb(done)}{of} MB{pct}", True)
         try:
-            apk = repo.download(c.release)
+            say(f"{prefix}: downloading…", True)
+            apk = repo.download(c.release, progress)
+            say(f"{prefix}: installing…", True)
             adb.install(serial, apk)
-            results[c.release.package] = None
+            results[pkg] = None
+            say(f"ok   {pkg}", False)
         except Exception as e:  # keep going so one failure doesn't block the rest
-            results[c.release.package] = str(e)
+            results[pkg] = str(e) or type(e).__name__
+            say(f"FAIL {pkg}: {results[pkg]}", False)
     return results
 
 
-def record(state, cands: list[Candidate], results: dict[str, str | None]) -> None:
-    """Note the version of each successfully installed candidate in `state` and save it."""
+def record(state, cands: list[Candidate], results: dict[str, str | None],
+           installed: dict[str, int] | None = None) -> None:
+    """Note the version of each successfully installed candidate in `state` and save it.
+
+    `installed` is the phone's package -> versionCode after installing. Pass it when available:
+    tag-tracked releases carry versionCode 0, so only the phone knows what was installed.
+    """
     for c in cands:
-        if results[c.release.package] is None:
-            state.installed[c.release.package] = c.release.version_code
-            state.tags[c.release.package] = c.release.version_name
+        pkg = c.release.package
+        if results[pkg] is None:
+            state.installed[pkg] = (installed or {}).get(pkg, c.release.version_code)
+            state.tags[pkg] = c.release.version_name
     state.save()
